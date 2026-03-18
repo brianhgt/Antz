@@ -14,6 +14,9 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.monster.Silverfish;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraftforge.registries.ForgeRegistries;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
@@ -35,8 +38,20 @@ public final class TunnelAntController {
     private static final String PROGRESS = "progress";
     private static final String DIG_COOLDOWN = "dig_cooldown";
     private static final String PILE_INDEX = "pile_index";
+    private static final String CARRYING = "carrying";
+    private static final String CARRY_FROM_X = "carry_from_x";
+    private static final String CARRY_FROM_Y = "carry_from_y";
+    private static final String CARRY_FROM_Z = "carry_from_z";
+    private static final String CARRY_TO_X = "carry_to_x";
+    private static final String CARRY_TO_Y = "carry_to_y";
+    private static final String CARRY_TO_Z = "carry_to_z";
+    private static final String CARRY_BLOCK = "carry_block";
+    private static final String CARRY_NAV_STARTED = "carry_nav_started";
+    private static final String SLICE_SUB = "slice_sub";
+    private static final String HEIGHT_OFFSET = "height_offset";
     private static final int SPAWN_CHECK_INTERVAL = 20;
-    private static final int DIG_INTERVAL = 5;
+    // The number of ticks between each block digging action (20 ticks = 1 second)
+    private static final int DIG_INTERVAL = 50;
     private static final int PILE_SEARCH_HEIGHT = 8;
     private static final int[][] PILE_RING = {
             {-1, -1}, {0, -1}, {1, -1}, {2, -1},
@@ -92,18 +107,21 @@ public final class TunnelAntController {
     }
 
     private static void spawnAnt(ServerPlayer player) {
-        ServerLevel level = player.serverLevel();
-        Silverfish ant = EntityType.SILVERFISH.create(level);
-        if (ant == null) {
-            return;
-        }
-
         Direction direction = player.getDirection();
         if (direction.getAxis().isVertical()) {
             direction = Direction.NORTH;
         }
 
         BlockPos anchor = createAnchor(player, direction);
+        spawnAntAt(player.serverLevel(), player, anchor, direction);
+    }
+
+    public static Silverfish spawnAntAt(ServerLevel level, ServerPlayer player, BlockPos anchor, Direction direction) {
+        Silverfish ant = EntityType.SILVERFISH.create(level);
+        if (ant == null) {
+            return null;
+        }
+
         CompoundTag antData = ant.getPersistentData();
         antData.putBoolean(ANT_TAG, true);
         antData.putUUID("owner", player.getUUID());
@@ -114,6 +132,9 @@ public final class TunnelAntController {
         antData.putInt(PROGRESS, 0);
         antData.putInt(DIG_COOLDOWN, DIG_INTERVAL);
         antData.putInt(PILE_INDEX, 0);
+        antData.putInt(SLICE_SUB, 0);
+        antData.putInt(HEIGHT_OFFSET, 0);
+        antData.putBoolean(CARRY_NAV_STARTED, false);
 
         ant.setCustomName(Component.literal("Tunnel Ant"));
         ant.setPersistenceRequired();
@@ -128,6 +149,8 @@ public final class TunnelAntController {
         playerData.putUUID(ANT_UUID, ant.getUUID());
         player.getPersistentData().put(PLAYER_DATA, playerData);
         player.sendSystemMessage(Component.literal("A tunnel ant has appeared and started digging."));
+
+        return ant;
     }
 
     private static BlockPos createAnchor(ServerPlayer player, Direction direction) {
@@ -148,42 +171,110 @@ public final class TunnelAntController {
         if (direction == null || direction.getAxis().isVertical()) {
             direction = Direction.NORTH;
         }
+        // If currently carrying a block, navigate back to the pile spot and place it on arrival
+        if (antData.getBoolean(CARRYING)) {
+            BlockPos to = new BlockPos(antData.getInt(CARRY_TO_X), antData.getInt(CARRY_TO_Y), antData.getInt(CARRY_TO_Z));
+            boolean navStarted = antData.getBoolean(CARRY_NAV_STARTED);
+            if (!navStarted) {
+                ant.setNoAi(false);
+                ant.getNavigation().moveTo(to.getX() + 0.5D, to.getY(), to.getZ() + 0.5D, 0.6D);
+                antData.putBoolean(CARRY_NAV_STARTED, true);
+            } else {
+                if (ant.distanceToSqr(to.getX() + 0.5D, to.getY(), to.getZ() + 0.5D) < 1.0D || ant.getNavigation().isDone()) {
+                    String carryBlockName = antData.getString(CARRY_BLOCK);
+                    Block carryBlock = ForgeRegistries.BLOCKS.getValue(ResourceLocation.tryParse(carryBlockName));
+                    BlockState placeState = carryBlock != null ? carryBlock.defaultBlockState() : Blocks.DIRT.defaultBlockState();
+                    level.setBlock(to, placeState, 3);
+                    antData.remove(CARRY_BLOCK);
+                    antData.putBoolean(CARRYING, false);
+                    antData.putBoolean(CARRY_NAV_STARTED, false);
+                    ant.setNoAi(true);
+                }
+            }
+            return;
+        }
 
         int progress = antData.getInt(PROGRESS);
+        int sub = antData.getInt(SLICE_SUB);
+        int heightOffset = antData.getInt(HEIGHT_OFFSET);
+        BlockPos adjustedAnchor = anchor.offset(0, heightOffset, 0);
+
         int cooldown = antData.getInt(DIG_COOLDOWN) - 1;
-        if (cooldown <= 0) {
-            int removedBlocks = digSlice(level, anchor, direction, progress);
-            if (removedBlocks > 0) {
-                buildDirtPile(level, anchor, removedBlocks, antData);
+            if (cooldown <= 0) {
+            BlockPos removed = digAtIndex(level, adjustedAnchor, direction, progress, sub, antData);
+            if (removed != null) {
+                BlockPos pileSpot = findAndReservePileSpot(level, anchor, antData);
+                if (pileSpot != null) {
+                    antData.putBoolean(CARRYING, true);
+                    antData.putInt(CARRY_FROM_X, removed.getX());
+                    antData.putInt(CARRY_FROM_Y, removed.getY());
+                    antData.putInt(CARRY_FROM_Z, removed.getZ());
+                    antData.putInt(CARRY_TO_X, pileSpot.getX());
+                    antData.putInt(CARRY_TO_Y, pileSpot.getY());
+                    antData.putInt(CARRY_TO_Z, pileSpot.getZ());
+                    antData.putBoolean(CARRY_NAV_STARTED, false);
+                    ant.moveTo(removed.getX() + 0.5D, removed.getY() + 0.2D, removed.getZ() + 0.5D, direction.toYRot(), 0.0F);
+                } else {
+                    // No pile spot found, place the original block at anchor as fallback
+                    String carryBlockName = antData.getString(CARRY_BLOCK);
+                    Block carryBlock = ForgeRegistries.BLOCKS.getValue(ResourceLocation.tryParse(carryBlockName));
+                    BlockState placeState = carryBlock != null ? carryBlock.defaultBlockState() : Blocks.DIRT.defaultBlockState();
+                    level.setBlock(anchor.above(), placeState, 3);
+                    antData.remove(CARRY_BLOCK);
+                }
             }
 
-            progress += 1;
+            // advance to next sub-position; when all 4 sub-positions are done, advance progress and randomly vary height
+            sub += 1;
+            if (sub >= 4) {
+                sub = 0;
+                progress += 1;
+                int delta = level.getRandom().nextInt(3) - 1; // -1, 0, or +1
+                int newHeight = Math.max(-1, Math.min(1, heightOffset + delta));
+                antData.putInt(HEIGHT_OFFSET, newHeight);
+            }
+
+            antData.putInt(SLICE_SUB, sub);
             antData.putInt(PROGRESS, progress);
             cooldown = DIG_INTERVAL;
         }
 
         antData.putInt(DIG_COOLDOWN, cooldown);
-        positionAnt(ant, anchor, direction, Math.max(progress - 1, 0));
+        if (!antData.getBoolean(CARRYING)) {
+            positionAnt(ant, adjustedAnchor, direction, Math.max(progress - 1, 0));
+        }
     }
 
-    private static int digSlice(ServerLevel level, BlockPos anchor, Direction direction, int progress) {
-        int removedBlocks = 0;
-        for (BlockPos digPos : slicePositions(anchor, direction, progress)) {
-            if (!level.isLoaded(digPos)) {
-                continue;
-            }
-
-            BlockState state = level.getBlockState(digPos);
-            if (state.isAir()) {
-                continue;
-            }
-
-            if (level.destroyBlock(digPos, false)) {
-                removedBlocks += 1;
-            }
+    private static BlockPos digAtIndex(ServerLevel level, BlockPos anchor, Direction direction, int progress, int index, CompoundTag antData) {
+        BlockPos[] positions = slicePositions(anchor, direction, progress);
+        if (index < 0 || index >= positions.length) {
+            return null;
         }
 
-        return removedBlocks;
+        BlockPos digPos = positions[index];
+        if (!level.isLoaded(digPos)) {
+            return null;
+        }
+
+        BlockState state = level.getBlockState(digPos);
+        if (state.isAir()) {
+            return null;
+        }
+
+        // record the block's registry name so the ant can place the same block later
+        Block block = state.getBlock();
+        ResourceLocation id = ForgeRegistries.BLOCKS.getKey(block);
+        if (id != null) {
+            antData.putString(CARRY_BLOCK, id.toString());
+        } else {
+            antData.remove(CARRY_BLOCK);
+        }
+
+        if (level.destroyBlock(digPos, false)) {
+            return digPos;
+        }
+
+        return null;
     }
 
     private static BlockPos[] slicePositions(BlockPos anchor, Direction direction, int progress) {
@@ -250,6 +341,23 @@ public final class TunnelAntController {
             }
             cursor.move(Direction.UP);
         }
+        return null;
+    }
+
+    private static BlockPos findAndReservePileSpot(ServerLevel level, BlockPos anchor, CompoundTag antData) {
+        int pileIndex = antData.getInt(PILE_INDEX);
+        for (int attempt = 0; attempt < PILE_RING.length; attempt++) {
+            int[] ringOffset = PILE_RING[pileIndex % PILE_RING.length];
+            pileIndex += 1;
+            BlockPos basePos = anchor.offset(ringOffset[0], 0, ringOffset[1]);
+            BlockPos pileSpot = findPileSpot(level, basePos);
+            if (pileSpot == null) {
+                continue;
+            }
+            antData.putInt(PILE_INDEX, pileIndex);
+            return pileSpot;
+        }
+        antData.putInt(PILE_INDEX, pileIndex);
         return null;
     }
 

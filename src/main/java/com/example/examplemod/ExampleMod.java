@@ -19,6 +19,7 @@ public class ExampleMod {
 
     public ExampleMod(FMLJavaModLoadingContext context) {
         MinecraftForge.EVENT_BUS.register(TunnelAntController.class);
+        ModItems.register(context.getModEventBus());
     }
 
     // You can use SubscribeEvent and let the Event Bus discover methods to call
