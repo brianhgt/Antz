@@ -74,14 +74,15 @@ public final class TunnelAntController {
         }
 
         Silverfish ant = resolveAnt(player);
-        if (ant == null) {
-            if (player.tickCount % SPAWN_CHECK_INTERVAL == 0) {
-                spawnAnt(player);
-            }
-            return;
+        // if (ant == null) {
+        //     if (player.tickCount % SPAWN_CHECK_INTERVAL == 0) {
+        //         spawnAnt(player);
+        //     }
+        //     return;
+        // }
+        if (ant != null) {
+            tickAnt(player.serverLevel(), ant);
         }
-
-        tickAnt(player.serverLevel(), ant);
     }
 
     @SubscribeEvent

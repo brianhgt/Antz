@@ -19,6 +19,7 @@ public class ExampleMod {
 
     public ExampleMod(FMLJavaModLoadingContext context) {
         MinecraftForge.EVENT_BUS.register(TunnelAntController.class);
+        ModEntities.register(context.getModEventBus());
         ModItems.register(context.getModEventBus());
     }
 
