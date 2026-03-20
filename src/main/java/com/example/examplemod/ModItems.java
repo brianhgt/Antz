@@ -13,6 +13,8 @@ public final class ModItems {
 
     public static final RegistryObject<Item> TUNNEL_ANT_SPAWN_EGG = ITEMS.register("tunnel_ant_spawn_egg",
             () -> new TunnelAntSpawnEgg(new Item.Properties()));
+        public static final RegistryObject<Item> ANT_SPAWN_EGG = ITEMS.register("ant_spawn_egg",
+            () -> new AntSpawnEgg(new Item.Properties()));
 
     private ModItems() {}
 
@@ -24,6 +26,7 @@ public final class ModItems {
     private static void addCreativeTabItems(BuildCreativeModeTabContentsEvent event) {
         if (event.getTabKey().equals(CreativeModeTabs.SPAWN_EGGS)) {
             event.accept(TUNNEL_ANT_SPAWN_EGG);
+            event.accept(ANT_SPAWN_EGG);
         }
     }
 }
