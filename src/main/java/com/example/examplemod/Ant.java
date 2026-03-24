@@ -140,10 +140,10 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
     BlockPos savedTunnelPos;
     @Nullable
     BlockPos hivePos;
-    AntPollinateGoal antPollinateGoal;
+    //AntPollinateGoal antPollinateGoal;
     DigTunnelGoal digTunnelGoal;
     AntGoToHiveGoal goToHiveGoal;
-    private AntGoToKnownFlowerGoal goToKnownFlowerGoal;
+    private AntGoToKnownDigGoal goToKnownDigGoal;
     private int underWaterTicks;
 
     public Ant(EntityType<? extends Ant> pEntityType, Level pLevel) {
@@ -186,14 +186,14 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
         this.goalSelector.addGoal(1, new AntEnterHiveGoal());
         //this.goalSelector.addGoal(2, new BreedGoal(this, 1.0));
         this.goalSelector.addGoal(3, new TemptGoal(this, 1.25, p_328635_ -> p_328635_.is(ItemTags.BEE_FOOD), false));
-        //this.antPollinateGoal = new AntPollinateGoal();
-        //this.goalSelector.addGoal(4, this.antPollinateGoal);
+        this.digTunnelGoal = new DigTunnelGoal();
+        this.goalSelector.addGoal(4, this.digTunnelGoal);
         //this.goalSelector.addGoal(5, new FollowParentGoal(this, 1.25));
         this.goalSelector.addGoal(5, new AntLocateHiveGoal());
         this.goToHiveGoal = new AntGoToHiveGoal();
         this.goalSelector.addGoal(5, this.goToHiveGoal);
-        //this.goToKnownFlowerGoal = new AntGoToKnownFlowerGoal();
-        //this.goalSelector.addGoal(6, this.goToKnownFlowerGoal);
+        this.goToKnownDigGoal = new AntGoToKnownDigGoal();
+        this.goalSelector.addGoal(6, this.goToKnownDigGoal);
         //this.goalSelector.addGoal(7, new AntGrowCropGoal());
         this.goalSelector.addGoal(6, new DigTunnelGoal());
         this.goalSelector.addGoal(8, new AntWanderGoal());
@@ -352,7 +352,7 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
 
     @VisibleForDebug
     public int getTravellingTicks() {
-        return Math.max(this.goToHiveGoal.travellingTicks, this.goToKnownFlowerGoal.travellingTicks);
+        return Math.max(this.goToHiveGoal.travellingTicks, this.goToKnownDigGoal.travellingTicks);
     }
 
     @VisibleForDebug
@@ -365,7 +365,7 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
     }
 
     boolean wantsToEnterHive() {
-        if (this.stayOutOfHiveCountdown <= 0 && !this.antPollinateGoal.isPollinating() && !this.hasStung() && this.getTarget() == null) {
+        if (this.stayOutOfHiveCountdown <= 0 && !this.digTunnelGoal.isTunneling() && !this.hasStung() && this.getTarget() == null) {
             boolean flag = this.isTiredOfLookingForNectar() || this.level().isRaining() || this.level().isNight() || this.hasNectar();
             return flag && !this.isHiveNearFire();
         } else {
@@ -673,7 +673,7 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
             return false;
         } else {
             if (!this.level().isClientSide) {
-                this.antPollinateGoal.stopPollinating();
+                this.digTunnelGoal.stopTunneling();();
             }
 
             return super.hurt(pSource, pAmount);
@@ -916,11 +916,11 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
         }
     }
 
-    public class AntGoToKnownFlowerGoal extends BaseAntGoal {
+    public class AntGoToKnownDigGoal extends BaseAntGoal {
         private static final int MAX_TRAVELLING_TICKS = 600;
         int travellingTicks = Ant.this.level().random.nextInt(10);
 
-        AntGoToKnownFlowerGoal() {
+        AntGoToKnownDigGoal() {
             this.setFlags(EnumSet.of(Goal.Flag.MOVE));
         }
 
@@ -1099,7 +1099,7 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
 
         @Override
         protected boolean resetXRotOnTick() {
-            return !Ant.this.antPollinateGoal.isPollinating();
+            return !Ant.this.digTunnelGoal.isTunneling();
         }
     }
 
