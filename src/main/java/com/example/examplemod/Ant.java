@@ -1,8 +1,9 @@
 package com.example.examplemod;
 
-import com.example.examplemod.Ant.AntPollinateGoal;
-import com.example.examplemod.Ant.BaseAntGoal;
 import com.google.common.collect.Lists;
+import com.mojang.logging.LogUtils;
+
+
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
@@ -14,12 +15,10 @@ import java.util.stream.Stream;
 import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.Holder;
 import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtUtils;
-import net.minecraft.network.protocol.game.DebugPackets;
 import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
@@ -50,9 +49,7 @@ import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.ai.control.FlyingMoveControl;
 import net.minecraft.world.entity.ai.control.LookControl;
-import net.minecraft.world.entity.ai.goal.BreedGoal;
 import net.minecraft.world.entity.ai.goal.FloatGoal;
-import net.minecraft.world.entity.ai.goal.FollowParentGoal;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.entity.ai.goal.GoalSelector;
 import net.minecraft.world.entity.ai.goal.MeleeAttackGoal;
@@ -69,8 +66,12 @@ import net.minecraft.world.entity.ai.village.poi.PoiManager;
 import net.minecraft.world.entity.ai.village.poi.PoiRecord;
 import net.minecraft.world.entity.animal.Animal;
 import net.minecraft.world.entity.animal.Bee;
+import net.minecraft.world.entity.animal.Chicken;
+import net.minecraft.world.entity.animal.Cow;
 import net.minecraft.world.entity.animal.FlyingAnimal;
-import net.minecraft.world.entity.monster.Silverfish;
+import net.minecraft.world.entity.animal.Pig;
+import net.minecraft.world.entity.animal.Rabbit;
+import net.minecraft.world.entity.animal.Sheep;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.enchantment.EnchantmentHelper;
@@ -85,7 +86,6 @@ import net.minecraft.world.level.block.StemBlock;
 import net.minecraft.world.level.block.SweetBerryBushBlock;
 import net.minecraft.world.level.block.entity.BeehiveBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
-import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
@@ -93,16 +93,22 @@ import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.level.pathfinder.Path;
 import net.minecraft.world.level.pathfinder.PathType;
 import net.minecraft.world.phys.Vec3;
+import org.slf4j.Logger;
 
 
 public class Ant extends Animal implements NeutralMob, FlyingAnimal {
+    
+    
+    // Directly reference a slf4j logger
+    private static final Logger LOGGER = LogUtils.getLogger();
+
     public static final float FLAP_DEGREES_PER_TICK = 120.32113F;
     public static final int TICKS_PER_FLAP = Mth.ceil(1.4959966F);
     private static final EntityDataAccessor<Byte> DATA_FLAGS_ID = SynchedEntityData.defineId(Ant.class, EntityDataSerializers.BYTE);
     private static final EntityDataAccessor<Integer> DATA_REMAINING_ANGER_TIME = SynchedEntityData.defineId(Ant.class, EntityDataSerializers.INT);
     private static final int FLAG_ROLL = 2;
     private static final int FLAG_HAS_STUNG = 4;
-    private static final int FLAG_HAS_NECTAR = 8;
+    private static final int FLAG_HAS_FOOD = 8;
     private static final int STING_DEATH_COUNTDOWN = 1200;
     private static final int TICKS_BEFORE_GOING_TO_KNOWN_FLOWER = 2400;
     private static final int TICKS_WITHOUT_NECTAR_BEFORE_GOING_HOME = 3600;
@@ -118,8 +124,10 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
     public static final String TAG_CANNOT_ENTER_HIVE_TICKS = "CannotEnterHiveTicks";
     public static final String TAG_TICKS_SINCE_POLLINATION = "TicksSincePollination";
     public static final String TAG_HAS_STUNG = "HasStung";
-    public static final String TAG_HAS_NECTAR = "HasNectar";
+    public static final String TAG_HAS_FOOD = "HasFood";
+    private static final String TAG_HAS_NECTAR_LEGACY = "HasNectar";
     public static final String TAG_FLOWER_POS = "flower_pos";
+    public static final String TAG_TUNNEL_POS = "tunnel_pos";
     public static final String TAG_HIVE_POS = "hive_pos";
     private static final UniformInt PERSISTENT_ANGER_TIME = TimeUtil.rangeOfSeconds(20, 39);
     @Nullable
@@ -128,10 +136,10 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
     private float rollAmountO;
     private int timeSinceSting;
     int ticksWithoutNectarSinceExitingHive;
-    private int stayOutOfHiveCountdown;
+    private int stayOutOfHiveCountdown = 0;
     private int numCropsGrownSincePollination;
     private static final int COOLDOWN_BEFORE_LOCATING_NEW_HIVE = 200;
-    int remainingCooldownBeforeLocatingNewHive;
+    int remainingCooldownBeforeLocatingNewHive = 10;
     private static final int COOLDOWN_BEFORE_LOCATING_NEW_FLOWER = 200;
     int remainingCooldownBeforeLocatingNewFlower = Mth.nextInt(this.random, 20, 60);
     @Nullable
@@ -145,6 +153,25 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
     AntGoToHiveGoal goToHiveGoal;
     private AntGoToKnownDigGoal goToKnownDigGoal;
     private int underWaterTicks;
+    private int footstepPheromoneCooldown;
+    private int trailPheromoneCooldown;
+    private int alertPheromoneCooldown;
+
+    private enum PheromoneType {
+        FOOTSTEP(ParticleTypes.WAX_ON, 4, 7),
+        TRAIL(ParticleTypes.COMPOSTER, 3, 10),
+        ALERT(ParticleTypes.ANGRY_VILLAGER, 6, 6);
+
+        final ParticleOptions particle;
+        final int count;
+        final int cooldown;
+
+        PheromoneType(ParticleOptions pParticle, int pCount, int pCooldown) {
+            this.particle = pParticle;
+            this.count = pCount;
+            this.cooldown = pCooldown;
+        }
+    }
 
     public Ant(EntityType<? extends Ant> pEntityType, Level pLevel) {
         super(pEntityType, pLevel);
@@ -164,7 +191,7 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
              pFacing.toYRot(), 0.0F);
             pLevel.addFreshEntity(ant);
         }
-
+        LOGGER.info("Ant spawned at {}", pPos);
         return ant;
     }
 
@@ -184,23 +211,21 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
     protected void registerGoals() {
         this.goalSelector.addGoal(0, new AntAttackGoal(this, 1.4F, true));
         this.goalSelector.addGoal(1, new AntEnterHiveGoal());
-        //this.goalSelector.addGoal(2, new BreedGoal(this, 1.0));
         this.goalSelector.addGoal(3, new TemptGoal(this, 1.25, p_328635_ -> p_328635_.is(ItemTags.BEE_FOOD), false));
+        
+        this.goalSelector.addGoal(4, new AntLocateHiveGoal());
         this.digTunnelGoal = new DigTunnelGoal();
-        this.goalSelector.addGoal(4, this.digTunnelGoal);
-        //this.goalSelector.addGoal(5, new FollowParentGoal(this, 1.25));
-        this.goalSelector.addGoal(5, new AntLocateHiveGoal());
+        this.goalSelector.addGoal(5, this.digTunnelGoal);
         this.goToHiveGoal = new AntGoToHiveGoal();
-        this.goalSelector.addGoal(5, this.goToHiveGoal);
+        this.goalSelector.addGoal(6, this.goToHiveGoal);
         this.goToKnownDigGoal = new AntGoToKnownDigGoal();
-        this.goalSelector.addGoal(6, this.goToKnownDigGoal);
-        //this.goalSelector.addGoal(7, new AntGrowCropGoal());
-        this.goalSelector.addGoal(6, new DigTunnelGoal());
+        this.goalSelector.addGoal(7, this.goToKnownDigGoal);
         this.goalSelector.addGoal(8, new AntWanderGoal());
         this.goalSelector.addGoal(9, new FloatGoal(this));
         this.targetSelector.addGoal(1, new AntHurtByOtherGoal(this).setAlertOthers(new Class[0]));
         this.targetSelector.addGoal(2, new AntBecomeAngryTargetGoal(this));
-        this.targetSelector.addGoal(3, new ResetUniversalAngerTargetGoal<>(this, true));
+        this.targetSelector.addGoal(3, new AntFoodTargetGoal(this));
+        this.targetSelector.addGoal(4, new ResetUniversalAngerTargetGoal<>(this, true));
     }
 
     @Override
@@ -214,7 +239,11 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
             pCompound.put("flower_pos", NbtUtils.writeBlockPos(this.getSavedFlowerPos()));
         }
 
-        pCompound.putBoolean("HasNectar", this.hasNectar());
+        if (this.hasSavedTunnelPos()) {
+            pCompound.put(TAG_TUNNEL_POS, NbtUtils.writeBlockPos(this.getSavedTunnelPos()));
+        }
+
+        pCompound.putBoolean(TAG_HAS_FOOD, this.hasFood());
         pCompound.putBoolean("HasStung", this.hasStung());
         pCompound.putInt("TicksSincePollination", this.ticksWithoutNectarSinceExitingHive);
         pCompound.putInt("CannotEnterHiveTicks", this.stayOutOfHiveCountdown);
@@ -226,8 +255,9 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
     public void readAdditionalSaveData(CompoundTag pCompound) {
         this.hivePos = NbtUtils.readBlockPos(pCompound, "hive_pos").orElse(null);
         this.savedFlowerPos = NbtUtils.readBlockPos(pCompound, "flower_pos").orElse(null);
+        this.savedTunnelPos = NbtUtils.readBlockPos(pCompound, TAG_TUNNEL_POS).orElse(null);
         super.readAdditionalSaveData(pCompound);
-        this.setHasNectar(pCompound.getBoolean("HasNectar"));
+        this.setHasFood(pCompound.contains(TAG_HAS_FOOD) ? pCompound.getBoolean(TAG_HAS_FOOD) : pCompound.getBoolean(TAG_HAS_NECTAR_LEGACY));
         this.setHasStung(pCompound.getBoolean("HasStung"));
         this.ticksWithoutNectarSinceExitingHive = pCompound.getInt("TicksSincePollination");
         this.stayOutOfHiveCountdown = pCompound.getInt("CannotEnterHiveTicks");
@@ -237,11 +267,23 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
 
     @Override
     public boolean doHurtTarget(Entity pEntity) {
-        DamageSource damagesource = this.damageSources().sting(this);
+        boolean preyTarget = this.isFoodSourceEntity(pEntity);
+        DamageSource damagesource = preyTarget ? this.damageSources().mobAttack(this) : this.damageSources().sting(this);
         boolean flag = pEntity.hurt(damagesource, (float)((int)this.getAttributeValue(Attributes.ATTACK_DAMAGE)));
         if (flag) {
             if (this.level() instanceof ServerLevel serverlevel) {
                 EnchantmentHelper.doPostAttackEffects(serverlevel, pEntity, damagesource);
+            }
+
+            if (preyTarget) {
+                if (pEntity instanceof LivingEntity prey && !prey.isAlive()) {
+                    this.setHasFood(true);
+                    this.setTarget(null);
+                    this.navigation.stop();
+                    this.layPheromone(PheromoneType.TRAIL);
+                }
+
+                return true;
             }
 
             if (pEntity instanceof LivingEntity livingentity) {
@@ -260,6 +302,7 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
 
             this.setHasStung(true);
             this.stopBeingAngry();
+            this.layPheromone(PheromoneType.ALERT);
             this.playSound(SoundEvents.BEE_STING, 1.0F, 1.0F);
         }
 
@@ -269,7 +312,8 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
     @Override
     public void tick() {
         super.tick();
-        if (this.hasNectar() && this.getCropsGrownSincePollination() < 10 && this.random.nextFloat() < 0.05F) {
+        if (this.hasFood() && this.random.nextFloat() < 0.07F) {
+            LOGGER.debug("Laying food trail at position {}", this.blockPosition());
             for (int i = 0; i < this.random.nextInt(2) + 1; i++) {
                 this.spawnFluidParticle(
                     this.level(),
@@ -278,7 +322,7 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
                     this.getZ() - 0.3F,
                     this.getZ() + 0.3F,
                     this.getY(0.5),
-                    ParticleTypes.FALLING_NECTAR
+                    ParticleTypes.COMPOSTER
                 );
             }
         }
@@ -334,6 +378,7 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
     }
 
     public void setSavedFlowerPos(BlockPos pSavedFlowerPos) {
+        LOGGER.debug("Updating 'saved flower position' to {}", pSavedFlowerPos);
         this.savedFlowerPos = pSavedFlowerPos;
     }
 
@@ -347,6 +392,7 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
     }
 
     public void setSavedTunnelPos(BlockPos pSavedTunnelPos) {
+        LOGGER.debug("Updating 'saved tunnel position' to {}", pSavedTunnelPos);
         this.savedTunnelPos = pSavedTunnelPos;
     }
 
@@ -361,19 +407,23 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
     }
 
     private boolean isTiredOfLookingForNectar() {
+        // if the ant has been looking for nectar for more than 3 minutes, it should give up and go back to the hive
         return this.ticksWithoutNectarSinceExitingHive > 3600;
     }
 
     boolean wantsToEnterHive() {
         if (this.stayOutOfHiveCountdown <= 0 && !this.digTunnelGoal.isTunneling() && !this.hasStung() && this.getTarget() == null) {
-            boolean flag = this.isTiredOfLookingForNectar() || this.level().isRaining() || this.level().isNight() || this.hasNectar();
+            boolean flag = this.isTiredOfLookingForNectar() || this.level().isRaining() || this.level().isNight() || this.hasFood();
+            LOGGER.debug("wantsToEnterHive = {}", flag && !this.isHiveNearFire());
             return flag && !this.isHiveNearFire();
         } else {
+            LOGGER.debug("wantsToEnterHive = {}", false);
             return false;
         }
     }
 
     public void setStayOutOfHiveCountdown(int pStayOutOfHiveCountdown) {
+        LOGGER.debug("Updating 'stay out of hive countdown' to {}", pStayOutOfHiveCountdown);
         this.stayOutOfHiveCountdown = pStayOutOfHiveCountdown;
     }
 
@@ -410,7 +460,7 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
             }
         }
 
-        if (!this.hasNectar()) {
+        if (!this.hasFood()) {
             this.ticksWithoutNectarSinceExitingHive++;
         }
 
@@ -459,8 +509,9 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
     }
 
     private boolean doesHiveHaveSpace(BlockPos pHivePos) {
-        BlockEntity blockentity = this.level().getBlockEntity(pHivePos);
-        return blockentity instanceof BeehiveBlockEntity ? !((BeehiveBlockEntity)blockentity).isFull() : false;
+        // BlockEntity blockentity = this.level().getBlockEntity(pHivePos);
+        // return blockentity instanceof BeehiveBlockEntity ? !((BeehiveBlockEntity)blockentity).isFull() : false;
+        return true;
     }
 
     @VisibleForDebug
@@ -502,14 +553,17 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
         super.aiStep();
         if (!this.level().isClientSide) {
             if (this.stayOutOfHiveCountdown > 0) {
+                LOGGER.debug("stayOutOfHiveCountdown {}", this.stayOutOfHiveCountdown);
                 this.stayOutOfHiveCountdown--;
             }
 
             if (this.remainingCooldownBeforeLocatingNewHive > 0) {
+                //LOGGER.debug("remainingCooldownBeforeLocatingNewHive {}", this.remainingCooldownBeforeLocatingNewHive);
                 this.remainingCooldownBeforeLocatingNewHive--;
             }
 
             if (this.remainingCooldownBeforeLocatingNewFlower > 0) {
+                LOGGER.debug("remainingCooldownBeforeLocatingNewFlower {}", this.remainingCooldownBeforeLocatingNewFlower);
                 this.remainingCooldownBeforeLocatingNewFlower--;
             }
 
@@ -517,6 +571,19 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
             this.setRolling(flag);
             if (this.tickCount % 20 == 0 && !this.isHiveValid()) {
                 this.hivePos = null;
+            }
+
+            this.tickPheromoneCooldowns();
+            if (this.onGround() && this.getDeltaMovement().horizontalDistanceSqr() > 2.5E-4 && this.tickCount % 6 == 0) {
+                this.layPheromone(PheromoneType.FOOTSTEP);
+            }
+
+            if (this.hasFood() && this.hasHive() && this.tickCount % 10 == 0) {
+                this.layPheromone(PheromoneType.TRAIL);
+            }
+
+            if (this.isAngry() && this.tickCount % 8 == 0) {
+                this.layPheromone(PheromoneType.ALERT);
             }
         }
     }
@@ -532,16 +599,17 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
         }
     }
 
-    public boolean hasNectar() {
-        return this.getFlag(8);
+    public boolean hasFood() {
+        return this.getFlag(FLAG_HAS_FOOD);
     }
 
-    void setHasNectar(boolean pHasNectar) {
-        if (pHasNectar) {
+    void setHasFood(boolean pHasFood) {
+        // LOGGER.debug("Setting has food to {}", pHasFood);
+        if (pHasFood) {
             this.resetTicksWithoutNectarSinceExitingHive();
         }
 
-        this.setFlag(8, pHasNectar);
+        this.setFlag(FLAG_HAS_FOOD, pHasFood);
     }
 
     public boolean hasStung() {
@@ -645,7 +713,7 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
 
     @Nullable
     public AgeableMob getBreedOffspring(ServerLevel pLevel, AgeableMob pOtherParent) {
-        return EntityType.BEE.create(pLevel);
+        return ModEntityTypes.ANT.get().create(pLevel);
     }
 
     @Override
@@ -662,8 +730,8 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
         return !this.onGround();
     }
 
-    public void dropOffNectar() {
-        this.setHasNectar(false);
+    public void dropOffFood() {
+        this.setHasFood(false);
         this.resetNumCropsGrownSincePollination();
     }
 
@@ -673,7 +741,13 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
             return false;
         } else {
             if (!this.level().isClientSide) {
-                this.digTunnelGoal.stopTunneling();();
+                
+                LOGGER.debug("Hurt {}", pAmount);
+                this.digTunnelGoal.stopTunneling();
+                this.layPheromone(PheromoneType.ALERT);
+                if (pSource.getEntity() instanceof LivingEntity livingentity) {
+                    this.alertNearbyAnts(livingentity);
+                }
             }
 
             return super.hurt(pSource, pAmount);
@@ -704,7 +778,103 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
     }
 
     public void setHivePos(BlockPos pHivePos) {
+        LOGGER.debug("Set hive at position {}", pHivePos);
         this.hivePos = pHivePos;
+    }
+
+    private boolean isFoodSourceEntity(@Nullable Entity pEntity) {
+        if (!(pEntity instanceof Animal animal) || pEntity instanceof Ant || pEntity instanceof Bee) {
+            return false;
+        }
+        return animal instanceof Cow || animal instanceof Chicken || animal instanceof Pig || animal instanceof Sheep || animal instanceof Rabbit;
+    }
+
+    private void tickPheromoneCooldowns() {
+        if (this.footstepPheromoneCooldown > 0) {
+            this.footstepPheromoneCooldown--;
+        }
+
+        if (this.trailPheromoneCooldown > 0) {
+            this.trailPheromoneCooldown--;
+        }
+
+        if (this.alertPheromoneCooldown > 0) {
+            this.alertPheromoneCooldown--;
+        }
+    }
+
+    private boolean canEmitPheromone(PheromoneType pType) {
+        return switch (pType) {
+            case FOOTSTEP -> this.footstepPheromoneCooldown <= 0;
+            case TRAIL -> this.trailPheromoneCooldown <= 0;
+            case ALERT -> this.alertPheromoneCooldown <= 0;
+        };
+    }
+
+    private void markPheromoneEmitted(PheromoneType pType) {
+        switch (pType) {
+            case FOOTSTEP -> this.footstepPheromoneCooldown = pType.cooldown;
+            case TRAIL -> this.trailPheromoneCooldown = pType.cooldown;
+            case ALERT -> this.alertPheromoneCooldown = pType.cooldown;
+        }
+    }
+
+    private void layPheromone(PheromoneType pType) {
+        if (!(this.level() instanceof ServerLevel serverlevel) || !this.canEmitPheromone(pType)) {
+            return;
+        }
+
+        this.markPheromoneEmitted(pType);
+        serverlevel.sendParticles(
+            pType.particle,
+            this.getX(),
+            this.getY(0.1),
+            this.getZ(),
+            pType.count,
+            0.15,
+            0.05,
+            0.15,
+            0.01
+        );
+    }
+
+    private void alertNearbyAnts(@Nullable LivingEntity pThreat) {
+        if (!(this.level() instanceof ServerLevel serverlevel) || pThreat == null) {
+            return;
+        }
+
+        List<Ant> ants = serverlevel.getEntitiesOfClass(Ant.class, this.getBoundingBox().inflate(10.0));
+        for (Ant ant : ants) {
+            if (ant != this && ant.getTarget() == null && ant.hasLineOfSight(pThreat)) {
+                ant.setTarget(pThreat);
+                ant.layPheromone(PheromoneType.ALERT);
+            }
+        }
+    }
+
+    private void createEggFromDeliveredFood() {
+        if (!(this.level() instanceof ServerLevel serverlevel) || this.hivePos == null) {
+            return;
+        }
+
+        Ant hatchling = ModEntityTypes.ANT.get().create(serverlevel);
+        if (hatchling == null) {
+            return;
+        }
+
+        BlockPos spawnPos = this.hivePos.above();
+        hatchling.moveTo(
+            (double)spawnPos.getX() + 0.5,
+            (double)spawnPos.getY(),
+            (double)spawnPos.getZ() + 0.5,
+            this.getYRot(),
+            0.0F
+        );
+        hatchling.setAge(-24000);
+        hatchling.setHivePos(this.hivePos);
+        serverlevel.addFreshEntity(hatchling);
+        this.playSound(SoundEvents.TURTLE_LAY_EGG, 0.8F, 1.2F);
+        serverlevel.sendParticles(ParticleTypes.HAPPY_VILLAGER, this.getX(), this.getY(0.3), this.getZ(), 6, 0.2, 0.15, 0.2, 0.01);
     }
 
     abstract class BaseAntGoal extends Goal {
@@ -730,12 +900,25 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
 
         @Override
         public boolean canUse() {
-            return super.canUse() && Ant.this.isAngry() && !Ant.this.hasStung();
+            LivingEntity livingentity = Ant.this.getTarget();
+            return super.canUse() && !Ant.this.hasStung() && livingentity != null && (Ant.this.isAngry() || Ant.this.isFoodSourceEntity(livingentity));
         }
 
         @Override
         public boolean canContinueToUse() {
-            return super.canContinueToUse() && Ant.this.isAngry() && !Ant.this.hasStung();
+            LivingEntity livingentity = Ant.this.getTarget();
+            return super.canContinueToUse() && !Ant.this.hasStung() && livingentity != null && (Ant.this.isAngry() || Ant.this.isFoodSourceEntity(livingentity));
+        }
+    }
+
+    class AntFoodTargetGoal extends NearestAttackableTargetGoal<Animal> {
+        AntFoodTargetGoal(Ant pMob) {
+            super(pMob, Animal.class, 10, true, false, pMob::isFoodSourceEntity);
+        }
+
+        @Override
+        public boolean canUse() {
+            return !Ant.this.hasFood() && !Ant.this.hasStung() && !Ant.this.isAngry() && super.canUse();
         }
     }
 
@@ -791,6 +974,11 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
         @Override
         public void start() {
             if (Ant.this.level().getBlockEntity(Ant.this.hivePos) instanceof BeehiveBlockEntity beehiveblockentity) {
+                if (Ant.this.hasFood()) {
+                    Ant.this.setHasFood(false);
+                    Ant.this.createEggFromDeliveredFood();
+                }
+
                 beehiveblockentity.addOccupant(Ant.this);
             }
         }
@@ -849,11 +1037,16 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
                 } else if (!Ant.this.navigation.isInProgress()) {
                     if (!Ant.this.closerThan(Ant.this.hivePos, 16)) {
                         if (Ant.this.isTooFarAway(Ant.this.hivePos)) {
+                            
+                            LOGGER.debug("Dropping hive {}", Ant.this.hivePos);
                             this.dropHive();
                         } else {
+                            LOGGER.debug("Fly randomly to {}", Ant.this.hivePos);
                             Ant.this.pathfindRandomlyTowards(Ant.this.hivePos);
                         }
                     } else {
+                        
+                        LOGGER.debug("Farther than 16 to {}. Flying directly towards hive.", Ant.this.hivePos);
                         boolean flag = this.pathfindDirectlyTowards(Ant.this.hivePos);
                         if (!flag) {
                             this.dropAndBlacklistHive();
@@ -926,11 +1119,12 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
 
         @Override
         public boolean canAntUse() {
-            return Ant.this.savedFlowerPos != null
+            
+            return Ant.this.savedTunnelPos != null
                 && !Ant.this.hasRestriction()
-                && this.wantsToGoToKnownFlower()
-                && Ant.this.isFlowerValid(Ant.this.savedFlowerPos)
-                && !Ant.this.closerThan(Ant.this.savedFlowerPos, 2);
+                && this.wantsToGoToKnownTunnel()
+                && Ant.this.isTunnelValid(Ant.this.savedTunnelPos)
+                && !Ant.this.closerThan(Ant.this.savedTunnelPos, 2);
         }
 
         @Override
@@ -953,21 +1147,22 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
 
         @Override
         public void tick() {
-            if (Ant.this.savedFlowerPos != null) {
+            if (Ant.this.savedTunnelPos != null) {
                 this.travellingTicks++;
                 if (this.travellingTicks > this.adjustedTickDelay(600)) {
-                    Ant.this.savedFlowerPos = null;
+                    Ant.this.savedTunnelPos = null;
                 } else if (!Ant.this.navigation.isInProgress()) {
-                    if (Ant.this.isTooFarAway(Ant.this.savedFlowerPos)) {
-                        Ant.this.savedFlowerPos = null;
+                    if (Ant.this.isTooFarAway(Ant.this.savedTunnelPos)) {
+                        Ant.this.savedTunnelPos = null;
                     } else {
-                        Ant.this.pathfindRandomlyTowards(Ant.this.savedFlowerPos);
+                        Ant.this.pathfindRandomlyTowards(Ant.this.savedTunnelPos);
                     }
                 }
             }
         }
 
-        private boolean wantsToGoToKnownFlower() {
+        private boolean wantsToGoToKnownTunnel() {
+            //
             return Ant.this.ticksWithoutNectarSinceExitingHive > 2400;
         }
     }
@@ -980,7 +1175,7 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
             if (Ant.this.getCropsGrownSincePollination() >= 10) {
                 return false;
             } else {
-                return Ant.this.random.nextFloat() < 0.3F ? false : Ant.this.hasNectar() && Ant.this.isHiveValid();
+                return Ant.this.random.nextFloat() < 0.3F ? false : Ant.this.hasFood() && Ant.this.isHiveValid();
             }
         }
 
@@ -1061,9 +1256,12 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
         public void start() {
             Ant.this.remainingCooldownBeforeLocatingNewHive = 200;
             List<BlockPos> list = this.findNearbyHivesWithSpace();
+            LOGGER.debug("Found {} nearby hives with space", list.size());
             if (!list.isEmpty()) {
                 for (BlockPos blockpos : list) {
                     if (!Ant.this.goToHiveGoal.isTargetBlacklisted(blockpos)) {
+                        
+                        LOGGER.debug("Set hive location at {}", blockpos);
                         Ant.this.hivePos = blockpos;
                         return;
                     }
@@ -1078,10 +1276,13 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
             BlockPos blockpos = Ant.this.blockPosition();
             PoiManager poimanager = ((ServerLevel)Ant.this.level()).getPoiManager();
             Stream<PoiRecord> stream = poimanager.getInRange(p_218130_ -> p_218130_.is(PoiTypeTags.BEE_HOME), blockpos, 20, PoiManager.Occupancy.ANY);
-            return stream.map(PoiRecord::getPos)
+            List<BlockPos> hives = stream.map(PoiRecord::getPos)
                 .filter(Ant.this::doesHiveHaveSpace)
                 .sorted(Comparator.comparingDouble(p_148811_ -> p_148811_.distSqr(blockpos)))
                 .collect(Collectors.toList());
+            LOGGER.debug("Nearby hives with space: {}", hives);
+            return hives;
+
         }
     }
 
@@ -1137,7 +1338,7 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
         public boolean canAntUse() {
             if (Ant.this.remainingCooldownBeforeLocatingNewFlower > 0) {
                 return false;
-            } else if (Ant.this.hasNectar()) {
+            } else if (Ant.this.hasFood()) {
                 return false;
             } else if (Ant.this.level().isRaining()) {
                 return false;
@@ -1202,7 +1403,7 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
         @Override
         public void stop() {
             if (this.hasPollinatedLongEnough()) {
-                Ant.this.setHasNectar(true);
+                Ant.this.setHasFood(true);
             }
 
             this.pollinating = false;
@@ -1295,7 +1496,7 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
     }
 
     class AntWanderGoal extends Goal {
-        private static final int WANDER_THRESHOLD = 22;
+        private static final int WANDER_THRESHOLD = 10;
 
         AntWanderGoal() {
             this.setFlags(EnumSet.of(Goal.Flag.MOVE));
@@ -1303,7 +1504,7 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
 
         @Override
         public boolean canUse() {
-            return Ant.this.navigation.isDone() && Ant.this.random.nextInt(10) == 0;
+            return !Ant.this.hasFood() && Ant.this.navigation.isDone() && Ant.this.random.nextInt(10) == 0;
         }
 
         @Override
@@ -1314,6 +1515,7 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
         @Override
         public void start() {
             Vec3 vec3 = this.findPos();
+            LOGGER.debug("Start wandering {}", vec3);
             if (vec3 != null) {
                 Ant.this.navigation.moveTo(Ant.this.navigation.createPath(BlockPos.containing(vec3), 1), 1.0);
             }
@@ -1322,23 +1524,22 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
         @Nullable
         private Vec3 findPos() {
             Vec3 vec3;
-            if (Ant.this.isHiveValid() && !Ant.this.closerThan(Ant.this.hivePos, 22)) {
+            if (Ant.this.isHiveValid() && !Ant.this.closerThan(Ant.this.hivePos, WANDER_THRESHOLD)) {
                 Vec3 vec31 = Vec3.atCenterOf(Ant.this.hivePos);
                 vec3 = vec31.subtract(Ant.this.position()).normalize();
             } else {
                 vec3 = Ant.this.getViewVector(0.0F);
             }
 
-            int i = 8;
-            Vec3 vec32 = HoverRandomPos.getPos(Ant.this, 8, 7, vec3.x, vec3.z, (float) (Math.PI / 2), 3, 1);
-            return vec32 != null ? vec32 : AirAndWaterRandomPos.getPos(Ant.this, 8, 4, -2, vec3.x, vec3.z, (float) (Math.PI / 2));
+            Vec3 vec32 = HoverRandomPos.getPos(Ant.this, 4, 3, vec3.x, vec3.z, (float) (Math.PI / 2), 3, 1);
+            return vec32 != null ? vec32 : AirAndWaterRandomPos.getPos(Ant.this, 4, 3, -2, vec3.x, vec3.z, (float) (Math.PI / 2));
         }
     }
 
     class DigTunnelGoal extends BaseAntGoal {
-        private static final int MIN_DIG_TICKS = 400;
-        private static final int MIN_FIND_TUNNEL_RETRY_COOLDOWN = 20;
-        private static final int MAX_FIND_TUNNEL_RETRY_COOLDOWN = 60;
+        private static final int SECTION_SEARCH_RADIUS = 8;
+        private static final int DIG_INTERVAL_TICKS = 16;
+        private static final int MAX_TUNNELING_TICKS = 1200;
         private final Predicate<BlockState> VALID_TUNNEL_BLOCKS = p_28074_ -> {
             if (p_28074_.hasProperty(BlockStateProperties.WATERLOGGED) && p_28074_.getValue(BlockStateProperties.WATERLOGGED)) {
                 return false;
@@ -1349,18 +1550,11 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
                 return false;
             }
         };
-        private static final double ARRIVAL_THRESHOLD = 0.1;
-        private static final int POSITION_CHANGE_CHANCE = 25;
-        private static final float SPEED_MODIFIER = 0.35F;
-        private static final float HOVER_HEIGHT_WITHIN_TUNNEL = 0.6F;
-        private static final float HOVER_POS_OFFSET = 0.33333334F;
-        private int successfulTunnelingTicks;
-        private int lastSoundPlayedTick;
+        private final List<BlockPos> tunnelSection = Lists.newArrayList();
         private boolean tunneling;
-        @Nullable
-        private Vec3 hoverPos;
         private int tunnelingTicks;
-        private static final int MAX_TUNNELING_TICKS = 600;
+        private int digCooldown;
+        private int targetIndex;
 
         DigTunnelGoal() {
             this.setFlags(EnumSet.of(Goal.Flag.MOVE));
@@ -1369,24 +1563,25 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
         @Override
         public boolean canAntUse() {
             if (Ant.this.remainingCooldownBeforeLocatingNewFlower > 0) {
+                if (Ant.this.remainingCooldownBeforeLocatingNewFlower % 5 == 0) {
+                    LOGGER.debug("Still looking for food {}", Ant.this.remainingCooldownBeforeLocatingNewFlower);
+                }
                 return false;
-            } else if (Ant.this.hasNectar()) {
+            } else if (Ant.this.hasFood()) {
+                return false;
+            } else if (!Ant.this.hasHive()) {
+                //LOGGER.debug("Ant doesn't have hive, exiting tunneling");
                 return false;
             } else if (Ant.this.level().isRaining()) {
                 return false;
             } else {
-                Optional<BlockPos> optional = this.findNearbyTunnel();
+                Optional<BlockPos> optional = this.findTunnelSectionAroundHive();
                 if (optional.isPresent()) {
-                    Ant.this.savedTunnelPos = optional.get();
-                    Ant.this.navigation
-                        .moveTo(
-                            (double)Ant.this.savedTunnelPos.getX() + 0.5,
-                            (double)Ant.this.savedTunnelPos.getY() + 0.5,
-                            (double)Ant.this.savedTunnelPos.getZ() + 0.5,
-                            1.2F
-                        );
+                    LOGGER.debug("Found tunnel section around hive {}", Ant.this.hivePos);
+                    this.setTunnelSection(optional.get());
                     return true;
                 } else {
+                    LOGGER.debug("No tunnel section found around hive {}", Ant.this.hivePos);
                     Ant.this.remainingCooldownBeforeLocatingNewFlower = Mth.nextInt(Ant.this.random, 20, 60);
                     return false;
                 }
@@ -1395,24 +1590,7 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
 
         @Override
         public boolean canAntContinueToUse() {
-            if (!this.tunneling) {
-                return false;
-            } else if (!Ant.this.hasSavedTunnelPos()) {
-                return false;
-            } else if (Ant.this.level().isRaining()) {
-                return false;
-            } else if (this.hasTunneledLongEnough()) {
-                return Ant.this.random.nextFloat() < 0.2F;
-            } else if (Ant.this.tickCount % 20 == 0 && !Ant.this.isTunnelValid(Ant.this.savedTunnelPos)) {
-                Ant.this.savedTunnelPos = null;
-                return false;
-            } else {
-                return true;
-            }
-        }
-
-        private boolean hasTunneledLongEnough() {
-            return this.successfulTunnelingTicks > 400;
+            return this.tunneling && !Ant.this.hasFood() && Ant.this.hasHive() && !Ant.this.level().isRaining();
         }
 
         boolean isTunneling() {
@@ -1421,26 +1599,28 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
 
         void stopTunneling() {
             this.tunneling = false;
+            this.tunnelSection.clear();
+            Ant.this.savedTunnelPos = null;
+            LOGGER.debug("Stop tunneling");
         }
 
         @Override
         public void start() {
-            this.successfulTunnelingTicks = 0;
             this.tunnelingTicks = 0;
-            this.lastSoundPlayedTick = 0;
+            this.digCooldown = 0;
+            this.targetIndex = 0;
             this.tunneling = true;
             Ant.this.resetTicksWithoutNectarSinceExitingHive();
+            
+            LOGGER.debug("Start tunneling at hive position {}", Ant.this.hivePos);
         }
 
         @Override
         public void stop() {
-            if (this.hasTunneledLongEnough()) {
-                Ant.this.setHasNectar(true);
-            }
-
-            this.tunneling = false;
+            this.stopTunneling();
             Ant.this.navigation.stop();
-            Ant.this.remainingCooldownBeforeLocatingNewFlower = 200;
+            Ant.this.remainingCooldownBeforeLocatingNewFlower = 40;
+            LOGGER.debug("Stopped tunneling at hive position {}", Ant.this.hivePos);
         }
 
         @Override
@@ -1451,80 +1631,155 @@ public class Ant extends Animal implements NeutralMob, FlyingAnimal {
         @Override
         public void tick() {
             this.tunnelingTicks++;
-            if (this.tunnelingTicks > 600) {
-                Ant.this.savedTunnelPos = null;
-            } else {
-                Vec3 vec3 = Vec3.atBottomCenterOf(Ant.this.savedTunnelPos).add(0.0, 0.6F, 0.0);
-                if (vec3.distanceTo(Ant.this.position()) > 1.0) {
-                    this.hoverPos = vec3;
-                    this.setWantedPos();
+            if (this.tunnelingTicks > this.adjustedTickDelay(MAX_TUNNELING_TICKS)) {
+                LOGGER.debug("Tunneling time exceeded");
+                this.stopTunneling();
+                return;
+            }
+
+            if (this.tunnelSection.isEmpty()) {
+                Optional<BlockPos> optional = this.findTunnelSectionAroundHive();
+                if (optional.isEmpty()) {
+                    LOGGER.debug("No tunnel section found around hive {}", Ant.this.hivePos);
+                    this.stopTunneling();
+                    return;
+                }
+                this.setTunnelSection(optional.get());
+            }
+
+            // Skip blocks that are already air (mined previously)
+            while (this.targetIndex < this.tunnelSection.size()) {
+                BlockPos pos = this.tunnelSection.get(this.targetIndex);
+                BlockState state = Ant.this.level().getBlockState(pos);
+                if (this.canMine(state, pos)) {
+                    break;
+                }
+                this.targetIndex++;
+            }
+
+            // All blocks in this path are mined, look for a new section
+            if (this.targetIndex >= this.tunnelSection.size()) {
+                Optional<BlockPos> optional = this.findTunnelSectionAroundHive();
+                if (optional.isPresent()) {
+                    LOGGER.debug("Found next tunnel section around hive {}", Ant.this.hivePos);
+                    this.setTunnelSection(optional.get());
                 } else {
-                    if (this.hoverPos == null) {
-                        this.hoverPos = vec3;
-                    }
-
-                    boolean flag = Ant.this.position().distanceTo(this.hoverPos) <= 0.1;
-                    boolean flag1 = true;
-                    if (!flag && this.tunnelingTicks > 600) {
-                        Ant.this.savedTunnelPos = null;
-                    } else {
-                        if (flag) {
-                            boolean flag2 = Ant.this.random.nextInt(25) == 0;
-                            if (flag2) {
-                                this.hoverPos = new Vec3(vec3.x() + (double)this.getOffset(), vec3.y(), vec3.z() + (double)this.getOffset());
-                                Ant.this.navigation.stop();
-                            } else {
-                                flag1 = false;
-                            }
-
-                            Ant.this.getLookControl().setLookAt(vec3.x(), vec3.y(), vec3.z());
-                        }
-
-                        if (flag1) {
-                            this.setWantedPos();
-                        }
-
-                        this.successfulTunnelingTicks++;
-                        if (Ant.this.random.nextFloat() < 0.05F && this.successfulTunnelingTicks > this.lastSoundPlayedTick + 60) {
-                            this.lastSoundPlayedTick = this.successfulTunnelingTicks;
-                            Ant.this.playSound(SoundEvents.BEE_POLLINATE, 1.0F, 1.0F);
-                        }
-                    }
+                    LOGGER.debug("No more tunnel sections around hive {}", Ant.this.hivePos);
+                    this.stopTunneling();
                 }
+                return;
+            }
+
+            BlockPos blockpos = this.tunnelSection.get(this.targetIndex);
+            Ant.this.savedTunnelPos = blockpos;
+            Vec3 vec3 = Vec3.atCenterOf(blockpos);
+            double dist = Ant.this.position().distanceTo(vec3);
+
+            if (dist > 2.0) {
+                // Use move control directly since navigation is suppressed during tunneling
+                Ant.this.getMoveControl().setWantedPosition(vec3.x, vec3.y, vec3.z, 1.0);
+                return;
+            }
+
+            Ant.this.getLookControl().setLookAt(vec3.x, vec3.y, vec3.z);
+            if (this.digCooldown > 0) {
+                this.digCooldown--;
+                return;
+            }
+
+            this.digCooldown = this.adjustedTickDelay(DIG_INTERVAL_TICKS);
+            BlockState blockstate = Ant.this.level().getBlockState(blockpos);
+            if (this.canMine(blockstate, blockpos)) {
+                LOGGER.debug("Mining {}", blockpos);
+                Ant.this.level().levelEvent(2001, blockpos, Block.getId(blockstate));
+                Ant.this.level().destroyBlock(blockpos, false);
+                Ant.this.layPheromone(PheromoneType.TRAIL);
+                this.targetIndex++;
             }
         }
 
-        private void setWantedPos() {
-            Ant.this.getMoveControl().setWantedPosition(this.hoverPos.x(), this.hoverPos.y(), this.hoverPos.z(), 0.35F);
+        private void setTunnelSection(BlockPos pSectionStart) {
+            this.tunnelSection.clear();
+            this.targetIndex = 0;
+
+            // Build a corridor from the hive base to the section so the ant can dig its way there
+            if (Ant.this.hasHive()) {
+                BlockPos hiveBase = Ant.this.hivePos.below();
+                int stepX = Integer.signum(pSectionStart.getX() - hiveBase.getX());
+                int stepZ = Integer.signum(pSectionStart.getZ() - hiveBase.getZ());
+
+                // Start with the block directly below the hive
+                this.tunnelSection.add(hiveBase);
+
+                // Dig along X axis toward the section
+                BlockPos current = hiveBase;
+                while (current.getX() != pSectionStart.getX()) {
+                    current = current.offset(stepX, 0, 0);
+                    this.tunnelSection.add(current);
+                }
+
+                // Dig along Z axis toward the section
+                while (current.getZ() != pSectionStart.getZ()) {
+                    current = current.offset(0, 0, stepZ);
+                    this.tunnelSection.add(current);
+                }
+            }
+
+            // Add the 2x2 section at the end
+            this.tunnelSection.add(pSectionStart);
+            this.tunnelSection.add(pSectionStart.east());
+            this.tunnelSection.add(pSectionStart.south());
+            this.tunnelSection.add(pSectionStart.south().east());
+
+            Ant.this.savedTunnelPos = pSectionStart;
         }
 
-        private float getOffset() {
-            return (Ant.this.random.nextFloat() * 2.0F - 1.0F) * 0.33333334F;
-        }
+        private Optional<BlockPos> findTunnelSectionAroundHive() {
+            if (!Ant.this.hasHive()) {
+                return Optional.empty();
+            }
 
-        private Optional<BlockPos> findNearbyTunnel() {
-            return this.findNearestBlock(this.VALID_TUNNEL_BLOCKS, 5.0);
-        }
+            BlockPos blockpos = Ant.this.hivePos.below();
+            BlockPos blockpos1 = null;
+            double d0 = Double.MAX_VALUE;
 
-        private Optional<BlockPos> findNearestBlock(Predicate<BlockState> pPredicate, double pDistance) {
-            BlockPos blockpos = Ant.this.blockPosition();
-            BlockPos.MutableBlockPos blockpos$mutableblockpos = new BlockPos.MutableBlockPos();
+            for (int i = -SECTION_SEARCH_RADIUS; i <= SECTION_SEARCH_RADIUS - 1; i++) {
+                for (int j = -SECTION_SEARCH_RADIUS; j <= SECTION_SEARCH_RADIUS - 1; j++) {
+                    BlockPos blockpos2 = blockpos.offset(i, 0, j);
+                    if (Math.abs(blockpos2.getX() - Ant.this.hivePos.getX()) <= 1 && Math.abs(blockpos2.getZ() - Ant.this.hivePos.getZ()) <= 1) {
+                        continue;
+                    }
 
-            for (int i = 0; (double)i <= pDistance; i = i > 0 ? -i : 1 - i) {
-                for (int j = 0; (double)j < pDistance; j++) {
-                    for (int k = 0; k <= j; k = k > 0 ? -k : 1 - k) {
-                        for (int l = k < j && k > -j ? j : 0; l <= j; l = l > 0 ? -l : 1 - l) {
-                            blockpos$mutableblockpos.setWithOffset(blockpos, k, i - 1, l);
-                            if (blockpos.closerThan(blockpos$mutableblockpos, pDistance)
-                                 && pPredicate.test(Ant.this.level().getBlockState(blockpos$mutableblockpos))) {
-                                return Optional.of(blockpos$mutableblockpos);
-                            }
-                        }
+                    if (!this.isValidTunnelSection(blockpos2)) {
+                        continue;
+                    }
+
+                    double d1 = blockpos2.distSqr(Ant.this.blockPosition());
+                    if (d1 < d0) {
+                        d0 = d1;
+                        blockpos1 = blockpos2;
                     }
                 }
             }
 
-            return Optional.empty();
+            return Optional.ofNullable(blockpos1);
+        }
+
+        private boolean isValidTunnelSection(BlockPos pStartPos) {
+            boolean test = this.canMine(Ant.this.level().getBlockState(pStartPos), pStartPos)
+                && this.canMine(Ant.this.level().getBlockState(pStartPos.east()), pStartPos.east())
+                && this.canMine(Ant.this.level().getBlockState(pStartPos.south()), pStartPos.south())
+                && this.canMine(Ant.this.level().getBlockState(pStartPos.south().east()), pStartPos.south().east());
+                LOGGER.debug("Valid tunnel section at {}", pStartPos);
+            return test;
+
+        }
+
+        private boolean canMine(BlockState pState, BlockPos pPos) {
+            
+            boolean test = Ant.this.level().isLoaded(pPos) && !pState.isAir() && this.VALID_TUNNEL_BLOCKS.test(pState);
+            LOGGER.debug("Can mine at {} : {}", pPos, test);
+            return test;
         }
     }
 
